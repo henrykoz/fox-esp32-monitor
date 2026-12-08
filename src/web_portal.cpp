@@ -1,5 +1,6 @@
 #include "web_portal.h"
 
+#include "github_ota.h"
 #include <ArduinoOTA.h>
 #include <DNSServer.h>
 #include <ESPmDNS.h>
@@ -164,15 +165,42 @@ static void sendSettingsPage(const String &errorMsg) {
   page += F("<div class='actions'><button class='btn' type='submit'>Save &amp; Reboot</button></div>"
             "</form></div>");
 
-  page += F("<div class='card'><h2 style='font-size:1.05rem;margin:0 0 8px'>Firmware Update (Local OTA)</h2>"
-            "<div class='hint' style='margin-bottom:10px'>Current build: " __DATE__ " " __TIME__
-            "<br>Select a compiled <code>firmware.bin</code> (from <code>.pio/build/esp32-s3-devkitc-1/firmware.bin</code>).</div>"
+  page += F("<div class='card'><h2 style='font-size:1.05rem;margin:0 0 8px'>Firmware Update</h2>"
+            "<div class='hint' style='margin-bottom:10px'>Version: <strong>v" FW_VERSION "</strong> (" FW_BOARD ")"
+            " &bull; Built " __DATE__ " " __TIME__
+            "<br>Repo: <code>" GITHUB_REPO "</code></div>"
+            "<div id='ghStatus' class='hint' style='margin:8px 0'></div>"
+            "<div class='actions' style='margin-top:8px;margin-bottom:14px'>"
+            "<button id='ghCheckBtn' class='btn' type='button'>Check GitHub Releases</button>"
+            "<button id='ghInstallBtn' class='btn' type='button' style='display:none;background:#16a34a'>Install Update</button>"
+            "</div>"
+            "<hr style='border:none;border-top:1px solid #334155;margin:14px 0'>"
+            "<div class='hint' style='margin-bottom:8px'>Or upload a local <code>firmware.bin</code> manually:</div>"
             "<form id='otaForm' method='POST' action='/ota' enctype='multipart/form-data'>"
             "<input id='otaFile' type='file' name='firmware' accept='.bin' required>"
             "<div id='otaStatus' class='hint' style='margin-top:8px'></div>"
-            "<div class='actions'><button id='otaBtn' class='btn' type='submit'>Upload &amp; Update</button></div>"
+            "<div class='actions'><button id='otaBtn' class='btn btn-sec' type='submit'>Upload Local .bin</button></div>"
             "</form></div>"
             "<script>"
+            "(function(){"
+            "const chk=document.getElementById('ghCheckBtn');"
+            "const ins=document.getElementById('ghInstallBtn');"
+            "const gst=document.getElementById('ghStatus');"
+            "chk.addEventListener('click',async function(){"
+            "chk.disabled=true;ins.style.display='none';gst.textContent='Checking GitHub Releases...';"
+            "try{const r=await fetch('/api/ota/check');const d=await r.json();"
+            "gst.textContent=d.message||'Check failed';"
+            "if(d.updateAvailable){ins.style.display='inline-block';ins.textContent='Install v'+d.latestVersion;}"
+            "}catch(e){gst.textContent='Check failed: '+e;}"
+            "chk.disabled=false;});"
+            "ins.addEventListener('click',async function(){"
+            "if(!confirm('Download and install update from GitHub?'))return;"
+            "ins.disabled=true;chk.disabled=true;gst.textContent='Downloading & flashing from GitHub (may take ~30s)...';"
+            "try{const r=await fetch('/ota/github',{method:'POST'});const t=await r.text();"
+            "if(r.ok){gst.textContent='Update installed! Rebooting... reload in 12s.';setTimeout(function(){location.href='/';},12000);}"
+            "else{gst.textContent='Update failed: '+t;ins.disabled=false;chk.disabled=false;}"
+            "}catch(e){gst.textContent='Update request failed: '+e;ins.disabled=false;chk.disabled=false;}});"
+            "})();"
             "document.getElementById('otaForm').addEventListener('submit',function(ev){"
             "ev.preventDefault();"
             "const f=document.getElementById('otaFile').files[0];if(!f)return;"
@@ -464,6 +492,43 @@ static void handleOtaDone() {
   scheduleReboot(1500);
 }
 
+static void handleGithubOtaCheck() {
+  GithubUpdateInfo info;
+  checkGithubUpdate(info);
+
+  char buf[512];
+  snprintf(buf, sizeof(buf),
+           "{\"checkOk\":%s,\"updateAvailable\":%s,"
+           "\"currentVersion\":\"%s\",\"latestVersion\":\"%s\",\"message\":\"%s\"}",
+           info.checkOk ? "true" : "false",
+           info.updateAvailable ? "true" : "false",
+           jsonEscape(info.currentVersion).c_str(),
+           jsonEscape(info.latestVersion).c_str(),
+           jsonEscape(info.message).c_str());
+  g_server.send(200, "application/json", buf);
+}
+
+static void handleGithubOtaInstall() {
+  GithubUpdateInfo info;
+  if (!checkGithubUpdate(info)) {
+    g_server.send(500, "text/plain", info.message[0] ? info.message : "Failed to fetch manifest");
+    return;
+  }
+  if (!info.updateAvailable) {
+    g_server.send(200, "text/plain", info.message);
+    return;
+  }
+
+  char errMsg[128] = "";
+  if (!installGithubUpdate(info.downloadUrl, errMsg, sizeof(errMsg))) {
+    g_server.send(500, "text/plain", errMsg[0] ? errMsg : "GitHub OTA failed");
+    return;
+  }
+
+  g_server.send(200, "text/plain", "OK");
+  scheduleReboot(1500);
+}
+
 static void handleNotFound() {
   if (g_apMode) {
     g_server.sendHeader("Location", "http://192.168.4.1/settings", true);
@@ -482,6 +547,8 @@ static void registerRoutes() {
   g_server.on("/settings", HTTP_POST, handleSettingsPost);
   g_server.on("/reset", HTTP_POST, handleResetPost);
   g_server.on("/ota", HTTP_POST, handleOtaDone, handleOtaUpload);
+  g_server.on("/api/ota/check", HTTP_GET, handleGithubOtaCheck);
+  g_server.on("/ota/github", HTTP_POST, handleGithubOtaInstall);
   g_server.on("/api/status", HTTP_GET, handleApiStatus);
   g_server.onNotFound(handleNotFound);
   g_routesRegistered = true;

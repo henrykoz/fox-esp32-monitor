@@ -212,9 +212,27 @@ pio run -e esp32-s3-devkitc-1 -e esp32dev
 3. Click **Upload** (`→` icon) to compile and flash the board.
 4. Click **Monitor** (plug icon) to open the serial monitor at `115200` baud.
 
-### 6. Wireless firmware updates (Local OTA)
+### 6. Wireless firmware updates (OTA)
 
 Once the ESP32 is on your Wi-Fi, you no longer need a USB cable to update the firmware. Saved Wi-Fi and inverter settings in NVS flash are preserved across OTA updates.
+
+#### Option A — GitHub Releases OTA (one-click from `/settings`)
+
+This repository includes [`.github/workflows/release.yml`](.github/workflows/release.yml), which automatically compiles firmware for both `esp32-s3-devkitc-1` and `esp32dev` and publishes `manifest.json` + `.bin` assets to GitHub Releases whenever you push a `v*` tag:
+
+```bash
+git add -A
+git commit -m "Release v1.0.1"
+git tag v1.0.1
+git push origin main --tags
+```
+
+Once the GitHub Actions workflow finishes (~1–2 minutes):
+1. Open `http://<esp32-ip>/settings` (or `http://fox-monitor.local/settings`).
+2. Click **Check GitHub Releases**.
+3. If a newer version is found, click **Install vX.Y.Z** — the ESP32 downloads the matching binary over HTTPS, flashes the inactive OTA slot, and reboots automatically.
+
+#### Option B — Local `.bin` upload (no GitHub needed)
 
 1. Build the new firmware binary:
 
@@ -225,7 +243,7 @@ Once the ESP32 is on your Wi-Fi, you no longer need a USB cable to update the fi
    This generates `.pio/build/esp32-s3-devkitc-1/firmware.bin`.
 
 2. Upload over Wi-Fi using either:
-   - **Browser:** Open `http://<esp32-ip>/settings` (or `http://fox-monitor.local/settings`), choose `firmware.bin` under **Firmware Update (Local OTA)**, and click **Upload & Update**.
+   - **Browser:** Open `http://<esp32-ip>/settings`, choose `firmware.bin` under **Firmware Update**, and click **Upload Local .bin**.
    - **Terminal (`curl`):**
      ```bash
      curl -F "firmware=@.pio/build/esp32-s3-devkitc-1/firmware.bin" http://<esp32-ip>/ota
